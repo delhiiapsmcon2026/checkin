@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Check-in scanner</title>
+<meta charset="utf-8">
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<style>
+  :root { --maroon:#7b1f1f; --ok:#1e8e3e; --warn:#e37400; --bad:#c5221f; --ink:#202124; --muted:#5f6368; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif; color:var(--ink); background:#f6f3ef; }
+  header { background:var(--maroon); color:#fff; padding:12px 16px; display:flex; align-items:center; gap:10px; }
+  header h1 { font-size:16px; margin:0; flex:1; line-height:1.25; }
+  header button { background:rgba(255,255,255,.15); color:#fff; border:1px solid rgba(255,255,255,.4); border-radius:8px; padding:6px 10px; font-size:13px; }
+  main { padding:14px; max-width:520px; margin:0 auto; }
+  .card { background:#fff; border-radius:14px; padding:16px; box-shadow:0 1px 3px rgba(0,0,0,.08); margin-bottom:14px; }
+  label { display:block; font-size:13px; color:var(--muted); margin:12px 0 4px; }
+  input, select { width:100%; font-size:17px; padding:11px 12px; border:1px solid #ccc; border-radius:10px; background:#fff; }
+  .btn { width:100%; font-size:17px; padding:13px; border:0; border-radius:10px; background:var(--maroon); color:#fff; margin-top:16px; font-weight:600; }
+  .btn.secondary { background:#fff; color:var(--maroon); border:1px solid var(--maroon); }
+  #reader { width:100%; border-radius:12px; overflow:hidden; background:#000; min-height:240px; }
+  #result { border-radius:14px; padding:18px 16px; color:#fff; text-align:center; min-height:120px; display:flex; flex-direction:column; justify-content:center; transition:background .15s; }
+  #result.idle { background:#9aa0a6; }
+  #result.ok { background:var(--ok); }
+  #result.warn { background:var(--warn); }
+  #result.bad { background:var(--bad); }
+  #result .big { font-size:26px; font-weight:800; letter-spacing:.5px; }
+  #result .name { font-size:20px; font-weight:700; margin-top:6px; }
+  #result .sub { font-size:14px; opacity:.95; margin-top:4px; }
+  .row { display:flex; gap:8px; }
+  .row input { flex:1; }
+  .row button { width:auto; margin:0; padding:0 18px; }
+  .stats { display:flex; justify-content:space-between; font-size:14px; color:var(--muted); margin:10px 2px 0; }
+  ul#recent { list-style:none; padding:0; margin:0; font-size:14px; }
+  ul#recent li { padding:8px 0; border-bottom:1px solid #eee; display:flex; justify-content:space-between; gap:8px; }
+  .tag { font-size:12px; font-weight:700; padding:2px 8px; border-radius:20px; color:#fff; white-space:nowrap; }
+  .hidden { display:none; }
+  .err { color:var(--bad); font-size:14px; margin-top:10px; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">Check-in scanner</h1>
+  <button id="changeBtn" class="hidden" onclick="showSetup()">Change</button>
+</header>
+
+<main>
+  <section id="setup" class="card">
+    <div style="font-weight:700;font-size:18px">Volunteer sign-in</div>
+    <label>Your name</label>
+    <input id="vName" placeholder="e.g. Riya" autocomplete="name">
+    <label>Volunteer PIN</label>
+    <input id="vPin" type="password" inputmode="numeric" placeholder="PIN from the organisers">
+    <label>Checkpoint</label>
+    <select id="vCp"></select>
+    <button class="btn" onclick="start()">Start scanning</button>
+    <div id="setupErr" class="err"></div>
+  </section>
+
+  <section id="scan" class="hidden">
+    <div class="card" style="padding:10px">
+      <div id="reader"></div>
+      <div id="camErr" class="err hidden"></div>
+      <button id="photoBtn" class="btn secondary hidden" onclick="document.getElementById('photo').click()">Scan using a photo instead</button>
+      <input id="photo" type="file" accept="image/*" capture="environment" class="hidden" onchange="scanPhoto(this)">
+    </div>
+
+    <div id="result" class="idle">
+      <div class="big">Ready</div>
+      <div class="sub">Point the camera at the QR on the ID card</div>
+    </div>
+
+    <div class="card" style="margin-top:14px">
+      <label style="margin-top:0">Card damaged? Type the ID</label>
+      <div class="row">
+        <input id="manual" placeholder="e.g. D1110" autocapitalize="characters" onkeydown="if(event.key==='Enter')submitManual()">
+        <button class="btn" onclick="submitManual()">Check</button>
+      </div>
+      <div class="stats"><span>This phone: <b id="okCount">0</b> OK</span><span><b id="allCount">0</b> scans</span></div>
+    </div>
+
+    <div class="card">
+      <div style="font-weight:700;margin-bottom:6px">Recent</div>
+      <ul id="recent"></ul>
+    </div>
+  </section>
+</main>
+
+<script>
+  // ▼▼▼ PASTE YOUR GOOGLE WEB APP LINK BETWEEN THE QUOTES (it ends with /exec) ▼▼▼
+  const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbwae5n7iP-trFIQaAfFlJxpACWPIFe9GQI3BSulY5l27e3mACS5ZQxy1F4gcvUsGbrR0Q/exec';
+  // ▲▲▲ nothing else needs changing ▲▲▲
+
+  let BOOT = { event:'Check-in scanner', checkpoints:[] };
+  let S = { volunteer:'', pin:'', checkpoint:'', cpName:'' };
+  let qr = null, busy = false, lastCode = '', lastAt = 0, okCount = 0, allCount = 0;
+
+  function save(){ try { localStorage.setItem('checkin', JSON.stringify(S)); } catch(e){} }
+  function load(){ try { return JSON.parse(localStorage.getItem('checkin') || 'null'); } catch(e){ return null; } }
+
+  const sel = document.getElementById('vCp');
+  function api(params){
+    const q = Object.keys(params).map(k => encodeURIComponent(k) + '=' + encodeURIComponent(params[k])).join('&');
+    return fetch(SCRIPT_URL + '?' + q, { redirect:'follow' }).then(r => r.json());
+  }
+  function loadBoot(){
+    document.getElementById('setupErr').textContent = 'Loading checkpoints…';
+    api({ action:'boot' }).then(b => {
+      BOOT = b;
+      document.getElementById('title').textContent = BOOT.event;
+      sel.innerHTML = '';
+      BOOT.checkpoints.forEach(c => {
+        const o = document.createElement('option');
+        o.value = c.code; o.textContent = c.name + (c.day ? '  (' + c.day + ')' : '');
+        sel.appendChild(o);
+      });
+      const saved = load();
+      if (saved) {
+        document.getElementById('vName').value = saved.volunteer || '';
+        document.getElementById('vPin').value = saved.pin || '';
+        if (saved.checkpoint) sel.value = saved.checkpoint;
+      }
+      document.getElementById('setupErr').textContent = '';
+    }).catch(e => {
+      document.getElementById('setupErr').textContent = 'Could not reach the Google Sheet. Check internet and the SCRIPT_URL link. (' + e + ')';
+    });
+  }
+  loadBoot();
+
+  function start(){
+    const name = document.getElementById('vName').value.trim();
+    const pin = document.getElementById('vPin').value.trim();
+    if (!name) { document.getElementById('setupErr').textContent = 'Please enter your name.'; return; }
+    if (!sel.value) { document.getElementById('setupErr').textContent = 'No active checkpoints – check the Checkpoints tab.'; return; }
+    S = { volunteer:name, pin:pin, checkpoint:sel.value, cpName: sel.options[sel.selectedIndex].text };
+    save();
+    document.getElementById('setup').classList.add('hidden');
+    document.getElementById('scan').classList.remove('hidden');
+    document.getElementById('changeBtn').classList.remove('hidden');
+    document.getElementById('title').textContent = S.cpName;
+    startCamera();
+  }
+
+  function showSetup(){
+    stopCamera();
+    document.getElementById('scan').classList.add('hidden');
+    document.getElementById('setup').classList.remove('hidden');
+    document.getElementById('changeBtn').classList.add('hidden');
+    document.getElementById('title').textContent = BOOT.event;
+  }
+
+  function startCamera(){
+    if (typeof Html5Qrcode === 'undefined') { cameraFailed('Scanner library did not load – check internet.'); return; }
+    if (!qr) qr = new Html5Qrcode('reader');
+    qr.start({ facingMode: 'environment' }, { fps: 10, qrbox: { width: 240, height: 240 } }, onScan, () => {})
+      .catch(err => cameraFailed('Live camera not available (' + err + ').'));
+  }
+  function stopCamera(){ if (qr && qr.isScanning) qr.stop().catch(()=>{}); }
+  function cameraFailed(msg){
+    const e = document.getElementById('camErr');
+    e.textContent = msg + ' Use "Scan using a photo" or type the ID below.';
+    e.classList.remove('hidden');
+    document.getElementById('reader').style.minHeight = '0';
+    document.getElementById('photoBtn').classList.remove('hidden');
+  }
+  function scanPhoto(input){
+    if (!input.files.length) return;
+    if (!qr) qr = new Html5Qrcode('reader');
+    qr.scanFile(input.files[0], false)
+      .then(text => send(text, false))
+      .catch(() => show({ status:'INVALID', message:'No QR found in photo – try again closer' }));
+    input.value = '';
+  }
+
+  function onScan(text){
+    const now = Date.now();
+    if (busy) return;
+    if (text === lastCode && now - lastAt < 4000) return;
+    lastCode = text; lastAt = now;
+    send(text, false);
+  }
+  function submitManual(){
+    const v = document.getElementById('manual').value.trim();
+    if (!v) return;
+    document.getElementById('manual').value = '';
+    send(v, true);
+  }
+
+  function send(code, manual){
+    busy = true;
+    show({ status:'WAIT' });
+    api({ action:'scan', code:code, manual: manual ? '1' : '0', checkpoint:S.checkpoint, volunteer:S.volunteer, pin:S.pin })
+      .then(r => { busy = false; show(r); })
+      .catch(e => { busy = false; show({ status:'ERROR', message:'No connection – try again (' + e + ')' }); });
+  }
+
+  const LABEL = { OK:'✓ OK', DUPLICATE:'ALREADY DONE', 'NOT ENTITLED':'NOT ENTITLED', INVALID:'INVALID', 'BAD KEY':'CHECK CARD', INACTIVE:'CARD BLOCKED', PIN:'WRONG PIN', ERROR:'NETWORK ERROR', WAIT:'Checking…' };
+  function show(r){
+    const box = document.getElementById('result');
+    const cls = r.status === 'OK' ? 'ok' : r.status === 'WAIT' ? 'idle' : r.status === 'DUPLICATE' ? 'warn' : 'bad';
+    box.className = cls;
+    box.innerHTML = '<div class="big">' + esc(LABEL[r.status] || r.status) + '</div>'
+      + (r.name ? '<div class="name">' + esc(r.name) + '</div>' : '')
+      + (r.id ? '<div class="sub">' + esc(r.id) + (r.category ? ' · ' + esc(r.category) : '') + '</div>' : '')
+      + (r.message ? '<div class="sub">' + esc(r.message) + '</div>' : '');
+    if (r.status === 'WAIT') return;
+    if (r.status === 'PIN') { alertTone(false); setTimeout(showSetup, 1200); return; }
+    allCount++; if (r.status === 'OK') okCount++;
+    document.getElementById('okCount').textContent = okCount;
+    document.getElementById('allCount').textContent = allCount;
+    alertTone(r.status === 'OK');
+    addRecent(r);
+  }
+  function addRecent(r){
+    const ul = document.getElementById('recent');
+    const li = document.createElement('li');
+    const color = r.status === 'OK' ? 'var(--ok)' : r.status === 'DUPLICATE' ? 'var(--warn)' : 'var(--bad)';
+    li.innerHTML = '<span>' + esc(r.name || r.id || '—') + ' <span style="color:var(--muted)">' + esc(r.time || '') + '</span></span>'
+      + '<span class="tag" style="background:' + color + '">' + esc(r.status) + '</span>';
+    ul.insertBefore(li, ul.firstChild);
+    while (ul.children.length > 8) ul.removeChild(ul.lastChild);
+  }
+  let actx = null;
+  function alertTone(ok){
+    try { if (navigator.vibrate) navigator.vibrate(ok ? 80 : [200, 80, 200]); } catch(e){}
+    try {
+      actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+      const o = actx.createOscillator(), g = actx.createGain();
+      o.frequency.value = ok ? 880 : 220; o.connect(g); g.connect(actx.destination);
+      g.gain.value = 0.15; o.start(); o.stop(actx.currentTime + (ok ? 0.12 : 0.4));
+    } catch(e){}
+  }
+  function esc(s){ return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+</script>
+</body>
+</html>
